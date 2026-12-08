@@ -4,12 +4,15 @@ Runs the APScheduler worker, Telegram Bot polling loop, and an HTTP server with 
 Compatible with Render (Free Web Service / Background Worker), Fly.io, Railway, and Docker.
 """
 
+import json
 import os
+import time
 import threading
 import urllib.parse
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from rich.console import Console
 
+from postpilot import __version__
 from postpilot.database.db import init_db, get_db
 from postpilot.database.models import Draft, PostStatus, PublishedPost
 from postpilot.database.repositories import DraftRepository
@@ -28,12 +31,33 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
       then sends a 302 redirect to the official Twitter Compose intent!
     """
 
+    def _health_payload(self) -> bytes:
+        return json.dumps({
+            "status": "healthy",
+            "service": "PostPilot",
+            "version": __version__,
+        }).encode("utf-8")
+
+    def _send_health_headers(self, body_len: int):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(body_len))
+        self.end_headers()
+
+    def do_HEAD(self):
+        """Answer HEAD health checks (used by UptimeRobot / cron monitors)."""
+        if self.path in ("/", "/health"):
+            payload = self._health_payload()
+            self._send_health_headers(len(payload))
+        else:
+            self.send_response(404)
+            self.end_headers()
+
     def do_GET(self):
         if self.path in ("/", "/health"):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"status": "healthy", "service": "PostPilot", "version": "0.1.0"}')
+            payload = self._health_payload()
+            self._send_health_headers(len(payload))
+            self.wfile.write(payload)
 
         elif self.path.startswith("/post/"):
             try:
@@ -83,8 +107,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
 
 def run_http_server(port: int):
-    """Run lightweight HTTP server on the assigned port."""
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    """Run threaded HTTP server on the assigned port."""
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
     console.print(f"[bold green]✔ HTTP server listening on 0.0.0.0:{port} (Health check + Auto-Approve redirect)[/]")
     server.serve_forever()
 
@@ -112,18 +136,30 @@ def start_daemon():
         scheduler.start()
         console.print("[bold green]✔ APScheduler active & persistent jobstore online.[/]")
 
-    # 4. Start Telegram Bot in main loop (if configured)
+    # 4. Start Telegram Bot in main loop with automatic crash recovery (if configured)
     if settings.TELEGRAM_BOT_TOKEN:
         console.print(f"[bold green]✔ Starting Telegram Bot (Owner ID: {settings.TELEGRAM_OWNER_ID or 'Not Set'})...[/]")
-        run_telegram_bot()
+        while True:
+            try:
+                run_telegram_bot()
+                # Clean exit via SIGTERM/SIGINT inside run_polling()
+                break
+            except (KeyboardInterrupt, SystemExit):
+                break
+            except Exception as e:
+                console.print(f"[bold red]Telegram bot error: {e}. Retrying in 10s...[/]")
+                time.sleep(10)
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+            console.print("[yellow]Scheduler safely shut down.[/]")
     else:
         console.print("[yellow]Notice: TELEGRAM_BOT_TOKEN not configured. Running scheduler in stand-alone daemon mode.[/]")
-        import time
         try:
             while True:
                 time.sleep(1)
         except (KeyboardInterrupt, SystemExit):
-            scheduler.shutdown()
+            if scheduler.running:
+                scheduler.shutdown(wait=False)
             console.print("[yellow]Scheduler safely shut down.[/]")
 
 

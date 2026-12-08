@@ -143,4 +143,4 @@ def run_telegram_bot():
     app.add_handler(CallbackQueryHandler(callback_handler))
 
     print(f"PostPilot + TweetDNA Telegram Bot is running in long-polling mode (Owner ID: {settings.TELEGRAM_OWNER_ID or 'Not Set'})...")
-    app.run_polling()
+    app.run_polling(bootstrap_retries=-1, drop_pending_updates=True)
