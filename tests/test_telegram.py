@@ -5,7 +5,15 @@ Unit tests for Telegram Bot Security, Diagnostics, and Command Handlers.
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from postpilot.telegram.security import owner_only
-from postpilot.telegram.handlers import format_system_health, status_command, postnow_command
+from postpilot.telegram.handlers import (
+    format_system_health,
+    status_command,
+    postnow_command,
+    pause_command,
+    resume_command,
+    callback_handler,
+)
+from postpilot.services.autopilot import AutopilotService
 from postpilot.telegram.keyboards import get_status_keyboard
 from postpilot.utils.config import settings
 
@@ -90,3 +98,50 @@ async def test_postnow_command(monkeypatch):
     post_btn = keyboard.inline_keyboard[0][0]
     assert "https://twitter.com/intent/tweet?text=" in post_btn.url
     assert "Launching%20v2.0%20today%21" in post_btn.url
+
+
+@pytest.mark.asyncio
+async def test_pause_and_resume_commands_and_callbacks(in_memory_db, monkeypatch):
+    """Verify /pause, /resume, and inline toggle callbacks update pause state and keyboards."""
+    monkeypatch.setattr(settings, "TELEGRAM_OWNER_ID", 123456789)
+
+    update = MagicMock()
+    update.effective_user.id = 123456789
+    update.effective_message = MagicMock()
+    update.effective_message.reply_text = AsyncMock()
+    update.message = update.effective_message
+    context = MagicMock()
+
+    with patch("postpilot.telegram.handlers.get_db", return_value=in_memory_db):
+        await pause_command(update, context)
+        assert AutopilotService(in_memory_db).is_paused() is True
+        pause_reply_kwargs = update.effective_message.reply_text.call_args[1]
+        assert pause_reply_kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "resume_drip"
+
+        # Status health reflects paused state & shows Resume button
+        text, kb = format_system_health(in_memory_db)
+        assert "PAUSED" in text
+        assert any(btn.callback_data == "status_resume_drip" for row in kb.inline_keyboard for btn in row)
+
+        await resume_command(update, context)
+        assert AutopilotService(in_memory_db).is_paused() is False
+        resume_reply_kwargs = update.effective_message.reply_text.call_args[1]
+        assert resume_reply_kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "pause_drip"
+
+        # Inline callback toggle from Status card
+        cb_update = MagicMock()
+        cb_update.effective_user.id = 123456789
+        cb_query = MagicMock()
+        cb_query.answer = AsyncMock()
+        cb_query.edit_message_text = AsyncMock()
+        cb_query.data = "status_pause_drip"
+        cb_update.callback_query = cb_query
+        cb_update.effective_message = cb_query.message
+
+        await callback_handler(cb_update, context)
+        assert AutopilotService(in_memory_db).is_paused() is True
+        cb_query.edit_message_text.assert_called_once()
+
+        cb_query.data = "status_resume_drip"
+        await callback_handler(cb_update, context)
+        assert AutopilotService(in_memory_db).is_paused() is False

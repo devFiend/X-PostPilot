@@ -28,6 +28,11 @@ def execute_scheduled_post(draft_id: int):
     """Callback triggered by APScheduler when post publication is due."""
     db = get_db()
     try:
+        from postpilot.services.autopilot import AutopilotService
+        if AutopilotService(db).is_paused():
+            console.print(f"[yellow]⏸ Content delivery is PAUSED. Skipping scheduled post #{draft_id}.[/]")
+            return
+
         service = PublishingService(db)
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)

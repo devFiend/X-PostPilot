@@ -65,18 +65,41 @@ def get_welcome_inline_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(keyboard)
 
 
-def get_status_keyboard() -> InlineKeyboardMarkup:
+def get_status_keyboard(is_paused: bool = False) -> InlineKeyboardMarkup:
     """Action buttons attached to System Health card."""
+    toggle_btn = (
+        InlineKeyboardButton("▶ Resume Delivery", callback_data="status_resume_drip")
+        if is_paused
+        else InlineKeyboardButton("⏸ Pause Delivery", callback_data="status_pause_drip")
+    )
     keyboard = [
         [
             InlineKeyboardButton("🔄 Refresh Diagnostics", callback_data="refresh_status"),
-            InlineKeyboardButton("⚡ Quick Ideas (2)", callback_data="menu_ideas_2"),
+            toggle_btn,
         ],
         [
+            InlineKeyboardButton("⚡ Quick Ideas (2)", callback_data="menu_ideas_2"),
             InlineKeyboardButton("👥 Tracked Creators", callback_data="menu_creators"),
+        ],
+        [
             InlineKeyboardButton("📝 Review Drafts", callback_data="menu_drafts"),
         ],
     ]
+    return InlineKeyboardMarkup(keyboard)
+
+
+def get_pause_resume_keyboard(is_paused: bool) -> InlineKeyboardMarkup:
+    """Inline toggle buttons shown on /pause and /resume confirmation cards."""
+    if is_paused:
+        keyboard = [[
+            InlineKeyboardButton("▶ Resume Content Delivery", callback_data="resume_drip"),
+            InlineKeyboardButton("📊 System Status", callback_data="menu_status"),
+        ]]
+    else:
+        keyboard = [[
+            InlineKeyboardButton("⏸ Pause Content Delivery", callback_data="pause_drip"),
+            InlineKeyboardButton("⚡ Quick Ideas (2)", callback_data="menu_ideas_2"),
+        ]]
     return InlineKeyboardMarkup(keyboard)
 
 
