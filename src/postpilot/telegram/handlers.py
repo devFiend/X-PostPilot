@@ -15,6 +15,7 @@ from postpilot.telegram.keyboards import (
     get_dashboard_reply_keyboard,
     get_welcome_inline_keyboard,
     get_status_keyboard,
+    get_pause_resume_keyboard,
     get_reply_card_keyboard,
     get_thread_keyboard,
 )
@@ -49,7 +50,9 @@ def format_system_health(db) -> tuple[str, InlineKeyboardMarkup]:
     autopilot = AutopilotService(db)
     dna_service = DNAService(db)
     creators = dna_service.list_creators()
-    auto_state = "⏸ PAUSED" if autopilot.is_paused() else ("▶ ACTIVE" if autopilot.is_enabled() else "⏹ STANDBY")
+    paused = autopilot.is_paused()
+    drip_state = "⏸ PAUSED (send /resume)" if paused else "▶ ACTIVE — Every 20 min (3/hr)"
+    auto_state = "⏸ PAUSED" if paused else ("▶ ACTIVE" if autopilot.is_enabled() else "⏹ STANDBY")
     drafts_count = db.query(Draft).count()
     approved_count = db.query(Draft).filter(Draft.status == PostStatus.APPROVED.value).count()
     scheduled_count = db.query(ScheduledPost).filter(ScheduledPost.status == PostStatus.SCHEDULED.value).count()
@@ -70,7 +73,7 @@ def format_system_health(db) -> tuple[str, InlineKeyboardMarkup]:
         "🟢 *Core Status:* `OPERATIONAL`\n"
         f"• *AI Engine:* `{provider_name}` — {ai_status}\n"
         f"• *Database:* `SQLite (Healthy)` — `postpilot.db`\n"
-        f"• *Drip Schedule:* `Every 20 min (3/hr)` (08:00 – 23:59 {settings.TIMEZONE})\n"
+        f"• *Drip Schedule:* `{drip_state}` (08:00 – 23:59 {settings.TIMEZONE})\n"
         f"• *Autopilot Engine:* `{auto_state}`\n"
         f"• *Publishing:* `$0 Direct X Composer Intent` (Ban-Proof)\n\n"
         "📈 *Live Content Metrics:*\n"
@@ -83,7 +86,7 @@ def format_system_health(db) -> tuple[str, InlineKeyboardMarkup]:
         f"🕒 _Last checked: {now_str}_\n"
         "👉 _Tap buttons below for instant actions:_"
     )
-    return text, get_status_keyboard()
+    return text, get_status_keyboard(is_paused=paused)
 
 
 @owner_only
@@ -654,8 +657,9 @@ async def pause_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         autopilot.pause()
         await target.reply_text(
             "⏸ *Autopilot & Content Drip PAUSED immediately.*\n\n"
-            "The bot will not deliver drip cards until you send `/resume`.",
-            parse_mode="Markdown"
+            "The bot will not deliver scheduled or drip cards until you send `/resume` or tap below.",
+            reply_markup=get_pause_resume_keyboard(is_paused=True),
+            parse_mode="Markdown",
         )
     finally:
         db.close()
@@ -672,8 +676,9 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         autopilot.resume()
         await target.reply_text(
             "▶ *Autopilot & Content Drip RESUMED.*\n\n"
-            "Content cards will deliver every 20 minutes (3 drops/hr) between 08:00 and 23:59.",
-            parse_mode="Markdown"
+            f"Content cards will deliver every 20 minutes (:00, :20, :40) between 08:00 and 23:59 ({settings.TIMEZONE}).",
+            reply_markup=get_pause_resume_keyboard(is_paused=False),
+            parse_mode="Markdown",
         )
     finally:
         db.close()
@@ -981,6 +986,48 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text(text, reply_markup=markup, parse_mode="Markdown")
             except Exception:
                 pass
+        finally:
+            db.close()
+        return
+    elif data in ("status_pause_drip", "status_resume_drip"):
+        db = get_db()
+        try:
+            autopilot = AutopilotService(db)
+            if data == "status_pause_drip":
+                autopilot.pause()
+            else:
+                autopilot.resume()
+            text, markup = format_system_health(db)
+            try:
+                await query.edit_message_text(text, reply_markup=markup, parse_mode="Markdown")
+            except Exception:
+                pass
+        finally:
+            db.close()
+        return
+    elif data == "pause_drip":
+        db = get_db()
+        try:
+            AutopilotService(db).pause()
+            await query.edit_message_text(
+                "⏸ *Autopilot & Content Drip PAUSED immediately.*\n\n"
+                "The bot will not deliver scheduled or drip cards until you send `/resume` or tap below.",
+                reply_markup=get_pause_resume_keyboard(is_paused=True),
+                parse_mode="Markdown",
+            )
+        finally:
+            db.close()
+        return
+    elif data == "resume_drip":
+        db = get_db()
+        try:
+            AutopilotService(db).resume()
+            await query.edit_message_text(
+                "▶ *Autopilot & Content Drip RESUMED.*\n\n"
+                f"Content cards will deliver every 20 minutes (:00, :20, :40) between 08:00 and 23:59 ({settings.TIMEZONE}).",
+                reply_markup=get_pause_resume_keyboard(is_paused=False),
+                parse_mode="Markdown",
+            )
         finally:
             db.close()
         return

@@ -15,6 +15,7 @@ from telegram.helpers import escape_markdown
 from postpilot.database.db import get_db
 from postpilot.database.models import PostStatus
 from postpilot.database.repositories import DraftRepository
+from postpilot.services.autopilot import AutopilotService
 from postpilot.services.dna import DNAService
 from postpilot.telegram.keyboards import get_draft_keyboard
 from postpilot.utils.config import settings
@@ -45,15 +46,20 @@ async def deliver_drip_post(count: int = 1):
     """
     Generate 1 (or requested count) fresh post from creator pool and dispatch individually to Telegram.
     Runs 3 times an hour (every 20 minutes) so the user receives a steady, spaced drip of content.
+    Respects the user's pause state (AUTOPILOT_PAUSED) and active waking hours.
     """
     if not is_active_hour(settings.TIMEZONE):
         console.print(f"[dim]Outside active hours (08:00 - 23:59 {settings.TIMEZONE}). Skipping drip drop.[/]")
         return
 
-    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_OWNER_ID:
-        console.print("[yellow]Notice: Telegram credentials not set. Saving drip draft to DB only.[/]")
-        db = get_db()
-        try:
+    db = get_db()
+    try:
+        if AutopilotService(db).is_paused():
+            console.print("[yellow]⏸ Content delivery is PAUSED. Skipping drip drop.[/]")
+            return
+
+        if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_OWNER_ID:
+            console.print("[yellow]Notice: Telegram credentials not set. Saving drip draft to DB only.[/]")
             dna_service = DNAService(db)
             posts = await dna_service.generate_posts_from_pool(count=count)
             draft_repo = DraftRepository(db)
@@ -66,13 +72,9 @@ async def deliver_drip_post(count: int = 1):
                     status=PostStatus.PENDING_APPROVAL.value,
                 )
             console.print(f"[bold green]✔ Saved {len(posts)} drip draft(s) into database.[/]")
-        finally:
-            db.close()
-        return
+            return
 
-    console.print(f"[bold cyan]⏰ Running Content Drip Drop for Telegram ({count} post)...[/]")
-    db = get_db()
-    try:
+        console.print(f"[bold cyan]⏰ Running Content Drip Drop for Telegram ({count} post)...[/]")
         dna_service = DNAService(db)
         posts = await dna_service.generate_posts_from_pool(count=count)
         draft_repo = DraftRepository(db)
